@@ -1,0 +1,70 @@
+name: Deploy the examples
+on:
+  push:
+    branches: [main]
+    paths: ["apps/**", "deploy.mjs", ".github/workflows/deploy.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: ${{ matrix.app }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    concurrency:
+      group: isdiak-${{ matrix.app }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { app: node-stream, cpu: 250, ram: 250 }
+          - { app: go-small, cpu: 100, ram: 125 }
+          - { app: static-nginx, cpu: 100, ram: 125, path: /commit.txt }
+          - { app: python-postgres, cpu: 250, ram: 250, database: postgresql }
+          - { app: php-mariadb, cpu: 250, ram: 250, database: mariadb }
+          - { app: java-petclinic, cpu: 1000, ram: 1000, path: /actuator/info }
+    env:
+      IMAGE: registry.isdiak.cloud/019f1ae8-9f6e-75f9-b118-90a3947ff440/gh-${{ matrix.app }}
+      ISDIAK_ORG: isdiak-cloud-csp
+      ISDIAK_PROJECT: proofs
+      ISDIAK_GROUP: proof-sites
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: docker build --platform linux/amd64 --build-arg COMMIT="$GITHUB_SHA" -t "$IMAGE:$GITHUB_SHA" "apps/${{ matrix.app }}"
+
+      - name: Try it without any privilege
+        run: |
+          docker network create try
+          case "${{ matrix.database }}" in
+            postgresql) docker run -d --name db --network try -e POSTGRES_PASSWORD=try postgres:18-alpine; url=postgresql://postgres:try@db:5432/postgres ;;
+            mariadb) docker run -d --name db --network try -e MARIADB_ROOT_PASSWORD=try -e MARIADB_DATABASE=site mariadb:12; url=mysql://root:try@db:3306/site ;;
+          esac
+          docker run -d --name site --network try -p 8080:8080 --cap-drop ALL --security-opt no-new-privileges -e DATABASE_URL="$url" "$IMAGE:$GITHUB_SHA"
+          for i in $(seq 1 60); do
+            curl -fsSi "http://localhost:8080${{ matrix.path || '/' }}" | tee answer.txt | grep -q "$GITHUB_SHA" && exit 0
+            sleep 2
+          done
+          cat answer.txt; docker logs site; exit 1
+
+      - name: Push
+        env:
+          ISDIAK_API_KEY: ${{ secrets.ISDIAK_API_KEY }}
+        run: |
+          echo "$ISDIAK_API_KEY" | docker login registry.isdiak.cloud -u apikey --password-stdin
+          time docker push "$IMAGE:$GITHUB_SHA"
+
+      - name: Deploy, then read the site from outside
+        env:
+          ISDIAK_API_KEY: ${{ secrets.ISDIAK_API_KEY }}
+          SITE: gh-${{ matrix.app }}
+          REPOSITORY: gh-${{ matrix.app }}
+          IMAGE_TAG: ${{ github.sha }}
+          DATABASE: ${{ matrix.database || 'none' }}
+          CPU: ${{ matrix.cpu }}
+          RAM: ${{ matrix.ram }}
+          COMMIT_PATH: ${{ matrix.path || '/' }}
+        run: node deploy.mjs
