@@ -1,4 +1,4 @@
-// A page, a stream that lasts, an upload that is counted, and a clean stop.
+// A page, a page that thinks, a stream that lasts, an upload that is counted, and a clean stop.
 const http = require("node:http");
 const crypto = require("node:crypto");
 const born = new Date().toISOString();
@@ -14,6 +14,10 @@ const server = http.createServer((request, response) => {
       if (n >= Number(url.searchParams.get("count") ?? 60)) { clearInterval(timer); response.end(); }
     }, 1000);
     request.on("close", () => clearInterval(timer));
+  } else if (url.pathname === "/quiet") {
+    // A page that thinks: not one byte before its answer.
+    const seconds = Math.min(Number(url.searchParams.get("seconds")) || 0, 280);
+    setTimeout(() => response.end(`silent for ${seconds} s\n`), seconds * 1000);
   } else if (request.method === "POST") {
     const hash = crypto.createHash("sha256");
     let bytes = 0;
