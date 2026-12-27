@@ -32,3 +32,14 @@ jobs:
         env:
           ONLY: ${{ inputs.only || 'changes' }}
           CHANGES: ${{ inputs.changes || '8' }}
+
+      - name: A layer that takes two minutes to send
+        if: ${{ inputs.only == 'everything' }}
+        run: |
+          mkdir -p /tmp/large && head -c 250M /dev/urandom > /tmp/large/data
+          printf 'FROM busybox\nCOPY data /data\n' > /tmp/large/Dockerfile
+          image="registry.isdiak.cloud/$REGISTRY_ORG/gh-large-layer:$GITHUB_RUN_ID"
+          docker build -q -t "$image" /tmp/large
+          sudo tc qdisc add dev eth0 root tbf rate 16mbit burst 64kbit latency 400ms
+          start=$(date +%s); docker push -q "$image"; echo "sent in $(( $(date +%s) - start )) s"
+          sudo tc qdisc del dev eth0 root
