@@ -91,7 +91,7 @@ jobs:
           test "$(cat arch)" = "amd64,arm64"
           test "$(docker run --rm --pull always "$image" 2>/dev/null)" = "hello from the registry"
           docker pull -q --platform linux/arm64 "$image"
-          test "$(docker image inspect --format '{{.Architecture}}' "$image")" = "arm64"
+          test "$(docker image inspect --platform linux/arm64 --format '{{.Architecture}}' "$image")" = "arm64"
 
   other-machine:
     name: Another machine pulls the same bytes
