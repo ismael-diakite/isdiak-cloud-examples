@@ -1,0 +1,99 @@
+name: Keys and walls
+on:
+  workflow_dispatch:
+    inputs:
+      only: { description: "walls, full, or revoked", default: walls }
+
+permissions:
+  contents: read
+
+concurrency:
+  group: isdiak-keys
+
+env:
+  REGISTRY: registry.isdiak.cloud
+  OURS: 019f1ae8-9f6e-75f9-b118-90a3947ff440
+  NEIGHBOUR: 01a25cd0-d14c-79bb-ae6b-9828b144c1de
+  KNOWN: gh-registry-two:52152500726
+
+jobs:
+  walls:
+    name: A key that only reads, and two customers side by side
+    if: ${{ inputs.only == 'walls' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      READ_KEY: ${{ secrets.ISDIAK_READ_KEY }}
+      NEIGHBOUR_KEY: ${{ secrets.ISDIAK_NEIGHBOUR_KEY }}
+    steps:
+      - run: |
+          bad=0
+          say() { echo "$1: $2"; test "$3" = yes || bad=1; }
+          works() { if docker --config "$1" "${@:2}" > out 2>&1; then echo yes; else echo no; fi; }
+          refused() { # a refusal is one only when the registry says so
+            if docker --config "$1" "${@:2}" > out 2>&1; then echo no; elif grep -qiE 'denied|unauthorized|forbidden|403|401' out; then echo yes; else echo "no, another reason"; fi; }
+          echo "$READ_KEY" | docker --config read login "$REGISTRY" -u apikey --password-stdin
+          echo "$NEIGHBOUR_KEY" | docker --config neighbour login "$REGISTRY" -u apikey --password-stdin
+
+          r=$(works read pull -q "$REGISTRY/$OURS/$KNOWN"); say "the key that reads pulls" "$r" "$r"
+          small() { printf 'FROM busybox\nLABEL run=%s\n' "$GITHUB_RUN_ID" | docker build -q --provenance=false -t "$1" - > /dev/null; }
+          small "$REGISTRY/$OURS/gh-read-only:$GITHUB_RUN_ID"
+          r=$(refused read push "$REGISTRY/$OURS/gh-read-only:$GITHUB_RUN_ID"); say "the key that reads is refused a push" "$r" "$r"; tail -n 1 out
+
+          wall="$REGISTRY/$NEIGHBOUR/gh-wall:$GITHUB_RUN_ID"
+          small "$wall"
+          r=$(works neighbour push "$wall"); say "the neighbour pushes at home" "$r" "$r"
+          docker rmi -f $(docker images -q) > /dev/null
+          r=$(works neighbour pull -q "$wall"); say "the neighbour pulls its image" "$r" "$r"
+          docker rmi -f $(docker images -q) > /dev/null
+          r=$(refused read pull -q "$wall"); say "we are refused the image of the neighbour, which exists" "$r" "$r"; tail -n 1 out
+          r=$(refused neighbour pull -q "$REGISTRY/$OURS/$KNOWN"); say "the neighbour is refused our image, which exists" "$r" "$r"; tail -n 1 out
+          small "$REGISTRY/$OURS/gh-wall:$GITHUB_RUN_ID"
+          r=$(refused neighbour push "$REGISTRY/$OURS/gh-wall:$GITHUB_RUN_ID"); say "the neighbour is refused a push here" "$r" "$r"; tail -n 1 out
+          exit $bad
+
+  full:
+    name: A registry that is full
+    if: ${{ inputs.only == 'full' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - run: echo "${{ secrets.ISDIAK_NEIGHBOUR_KEY }}" | docker login "$REGISTRY" -u apikey --password-stdin
+      - run: |
+          sent=""; stopped=""
+          for n in 1 2 3; do
+            mkdir -p "w$n" && head -c 200M /dev/urandom > "w$n/data"
+            printf 'FROM scratch\nCOPY data /data\n' > "w$n/Dockerfile"
+            image="$REGISTRY/$NEIGHBOUR/gh-full-$n:$GITHUB_RUN_ID"
+            docker build -q --provenance=false -t "$image" "w$n" > /dev/null
+            if docker push "$image" > out 2>&1; then echo "$n: sent"; sent="$sent $n"; else echo "$n: refused"; tail -n 3 out; stopped=$n; break; fi
+          done
+          test "$stopped" = 3 || { echo "refused at '${stopped:-never}', the third was expected"; exit 1; }
+          docker rmi -f $(docker images -q) > /dev/null
+          for n in $sent; do docker manifest inspect "$REGISTRY/$NEIGHBOUR/gh-full-$n:$GITHUB_RUN_ID" > /dev/null && echo "$n: still there"; done
+
+  revoked:
+    name: A key that is revoked while it is used
+    if: ${{ inputs.only == 'revoked' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      READ_KEY: ${{ secrets.ISDIAK_READ_KEY }}
+    steps:
+      - run: |
+          name="$OURS/${KNOWN%%:*}"; tag="${KNOWN##*:}"
+          ask=$(curl -sI "https://$REGISTRY/v2/" | tr -d '\r' | grep -i '^www-authenticate:')
+          realm=$(sed -E 's/.*realm="([^"]+)".*/\1/' <<< "$ask"); service=$(sed -E 's/.*service="([^"]+)".*/\1/' <<< "$ask")
+          url="$realm?service=$service&scope=repository:$name:pull"
+          pass() { curl -s -u "apikey:$READ_KEY" "$url" | jq -r '.token // .access_token // empty'; }
+          code() { curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $1" -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' "https://$REGISTRY/v2/$name/manifests/$tag"; }
+          old=$(pass); echo "::add-mask::$old"
+          was=""; end=$(( $(date +%s) + 2400 ))
+          while test "$(date +%s)" -lt "$end"; do
+            new=$(pass); test -n "$new" && echo "::add-mask::$new"
+            now="new sign-in: $(code "$new"), pass taken before: $(code "$old")"
+            test "$now" = "$was" || { echo "$(date -u +%T) $now"; was="$now"; }
+            case "$now" in *"sign-in: 40"*"before: 40"*) echo "the key opens nothing any more"; exit 0;; esac
+            sleep 5
+          done
+          echo "forty minutes later, something still opens"; exit 1
