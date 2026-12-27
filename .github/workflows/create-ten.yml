@@ -1,0 +1,15 @@
+name: Create ten sites at once
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  ten:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: node create-ten.mjs
+        env:
+          ISDIAK_API_KEY: ${{ secrets.ISDIAK_API_KEY }}
