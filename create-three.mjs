@@ -2,6 +2,8 @@
 import { connect } from "node:tls";
 const key = process.env.ISDIAK_API_KEY;
 const sites = "https://api.isdiak.cloud/hosting/v1/orgs/isdiak-cloud-csp/projects/proofs/resource-groups/proof-sites/webapps";
+/** The commit whose images are all in the registry. */
+const TAG = "2ee7993a8e4939332504c30f16956b65212882cf";
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function call(method, url, body) {
   const response = await fetch(url, { method, headers: { "X-Api-Key": key, "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
@@ -24,11 +26,10 @@ const certificate = (host) => new Promise((resolve) => {
 });
 
 async function create(slug, model, ram) {
-  const { data: source } = await call("GET", `${sites}/${model}`);
   const from = Date.now();
   const at = () => ((Date.now() - from) / 1000).toFixed(1);
   const made = await call("POST", sites, {
-    slug, stack: "image", source: { kind: "registre", repository: model, tag: source.source.tag }, port: 8080, instances: 1, database: "none",
+    slug, stack: "image", source: { kind: "registre", repository: model, tag: TAG }, port: 8080, instances: 1, database: "none",
     pricing: { plan: "shared", price_grid_version: plan.version, quantities_milli_units: { cpu: steps.cpu[0], ram, disk: steps.disk[0], db: 0 }, instances: 1 },
   });
   if (made.status !== 201) return { slug, bad: `creation ${made.status} ${made.error?.code} ${made.error?.message}` };
