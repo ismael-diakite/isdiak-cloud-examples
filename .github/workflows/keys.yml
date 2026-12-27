@@ -23,7 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      READ_KEY: ${{ secrets.ISDIAK_READ_KEY }}
+      READ_KEY: ${{ secrets.ISDIAK_PULL_KEY }}
       NEIGHBOUR_KEY: ${{ secrets.ISDIAK_NEIGHBOUR_KEY }}
     steps:
       - run: |
