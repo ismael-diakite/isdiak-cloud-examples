@@ -1,0 +1,40 @@
+name: The way out
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  speed:
+    name: How fast bytes leave our house
+    strategy:
+      matrix: { where: [ubuntu-latest, ubuntu-24.04-arm] }
+      max-parallel: 1
+    runs-on: ${{ matrix.where }}
+    timeout-minutes: 12
+    env:
+      KEY: ${{ secrets.ISDIAK_PULL_KEY }}
+      REGISTRY: registry.isdiak.cloud
+      NAME: 019f1ae8-9f6e-75f9-b118-90a3947ff440/nopcommerce
+      TAG: 248600ffee2cfd2f6c1b76bdebf6872c2a22b4b8
+    steps:
+      - run: |
+          pass=$(curl -s -u "apikey:$KEY" "https://$REGISTRY/service/token?service=harbor-registry&scope=repository:$NAME:pull" | jq -r '.token // .access_token')
+          echo "::add-mask::$pass"
+          ask() { curl -sL -H "Authorization: Bearer $pass" "$@"; }
+          types='application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json'
+          image=$(ask -H "Accept: $types" "https://$REGISTRY/v2/$NAME/manifests/$TAG")
+          inner=$(jq -r '[.manifests[]? | select(.platform.architecture == "amd64")][0].digest // empty' <<< "$image")
+          test -z "$inner" || image=$(ask -H "Accept: $types" "https://$REGISTRY/v2/$NAME/manifests/$inner")
+          layer=$(jq -r '.layers | max_by(.size) | .digest' <<< "$image")
+          echo "layer of $(jq -r '[.layers[].size] | max / 1000000 | floor' <<< "$image") MB"
+          take() { # how many at once, how many MB each
+            local from=$(date +%s%N) all=0
+            for n in $(seq "$1"); do
+              ask -r "$(( (n - 1) * $2 * 1000000 ))-$(( n * $2 * 1000000 - 1 ))" -o "part$n" -w '%{http_code} %{size_download}\n' "https://$REGISTRY/v2/$NAME/blobs/$layer" > "said$n" &
+            done; wait
+            for n in $(seq "$1"); do all=$(( all + $(stat -c %s "part$n") )); done
+            local took=$(( ($(date +%s%N) - from) / 1000000 ))
+            echo "$1 at once: $(( all / 1000000 )) MB in $(( took / 1000 )).$(( took % 1000 / 100 )) s, $(( all * 8 / took / 1000 )) Mbit/s, answers $(cut -d' ' -f1 said* | sort | uniq -c | tr -s ' ' | paste -sd,)"; rm -f part* said*; }
+          echo "from $(curl -s https://api.github.com/meta > /dev/null && echo GitHub), round trip $(curl -s -o /dev/null -w '%{time_connect}' https://$REGISTRY/v2/) s"
+          take 1 30; take 4 10; take 8 5
