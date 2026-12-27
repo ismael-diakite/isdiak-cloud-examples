@@ -1,6 +1,9 @@
 name: Trials
 on:
   workflow_dispatch:
+    inputs:
+      only: { description: "changes, or everything", default: changes }
+      changes: { description: "how many good versions", default: "8" }
   push:
     branches: [main]
     paths: ["trials.mjs", ".github/workflows/trials.yml"]
@@ -26,3 +29,6 @@ jobs:
           docker build -q --build-arg COMMIT="$GITHUB_SHA" -t "registry.isdiak.cloud/$REGISTRY_ORG/gh-node-stream:$GITHUB_SHA" apps/node-stream
           docker push -q "registry.isdiak.cloud/$REGISTRY_ORG/gh-node-stream:$GITHUB_SHA"
       - run: node trials.mjs
+        env:
+          ONLY: ${{ inputs.only || 'changes' }}
+          CHANGES: ${{ inputs.changes || '8' }}
