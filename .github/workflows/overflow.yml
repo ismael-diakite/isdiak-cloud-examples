@@ -1,0 +1,44 @@
+name: A site that takes too much
+on:
+  push:
+    branches: [main]
+    paths: ["apps/overflow/**", "overflow.mjs", ".github/workflows/overflow.yml"]
+  workflow_dispatch:
+    inputs:
+      excess: { description: "memory, disk or processes", required: true }
+      neighbours: { description: "addresses of our own sites on the same machine", required: true }
+
+permissions:
+  contents: read
+
+concurrency:
+  group: isdiak-overflow
+
+jobs:
+  overflow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      IMAGE: registry.isdiak.cloud/019f1ae8-9f6e-75f9-b118-90a3947ff440/overflow-2712
+      ISDIAK_API_KEY: ${{ secrets.ISDIAK_API_KEY }}
+      IMAGE_TAG: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish and create
+        if: ${{ github.event_name == 'push' }}
+        run: |
+          docker build -q -t "$IMAGE:$IMAGE_TAG" apps/overflow
+          echo "$ISDIAK_API_KEY" | docker login registry.isdiak.cloud -u apikey --password-stdin
+          docker push -q "$IMAGE:$IMAGE_TAG"
+          node overflow.mjs
+      - name: Take too much, and count what the neighbours lose
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        env:
+          EXCESS: ${{ inputs.excess }}
+          NEIGHBOURS: ${{ inputs.neighbours }}
+        run: |
+          OVERFLOW_KEY=$(printf overflow-2712 | openssl dgst -sha256 -hmac "$ISDIAK_API_KEY" | sed 's/.* //')
+          echo "::add-mask::$OVERFLOW_KEY"
+          export OVERFLOW_KEY
+          set -f
+          python -I apps/overflow/walk.py "$EXCESS" https://overflow-2712--proofs--isdiak-cloud-csp.isdiak.app $NEIGHBOURS
