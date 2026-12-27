@@ -1,5 +1,8 @@
 // Creates ten small sites in the same second, while somebody visits another site every second, and times each step a customer waits for: the creation, the certificate, the first page.
+import net from "node:net";
 import { connect } from "node:tls";
+// Node gives an address 250 ms to answer before it gives up: too short from far away.
+net.setDefaultAutoSelectFamilyAttemptTimeout(2000);
 const key = process.env.ISDIAK_API_KEY;
 const sites = "https://api.isdiak.cloud/hosting/v1/orgs/isdiak-cloud-csp/projects/proofs/resource-groups/proof-sites/webapps";
 /** The commit whose images are all in the registry. */
@@ -49,7 +52,7 @@ async function create(slug, model, ram) {
   return { ...line, bad: "no page after ten minutes" };
 }
 /** Another site of ours, that must not feel anything. */
-const WITNESS = "https://banc-foule-01--proofs--isdiak-cloud-csp.isdiak.app/";
+const WITNESS = `https://${(await call("GET", `${sites}/gh-static-nginx`)).data.domain}/`;
 const visits = { good: 0, bad: [], slowest: 0 };
 let isOver = false;
 const visitor = (async () => {
@@ -62,7 +65,7 @@ const visitor = (async () => {
   }
 })();
 const models = ["gh-static-nginx", "gh-go-small"];
-const seen = await Promise.all(Array.from({ length: 10 }, (_, n) => create(`essai-dix-${n + 1}`, models[n % 2], steps.ram[0])));
+const seen = await Promise.all(Array.from({ length: 10 }, (_, n) => create(`essai-dizaine-${n + 1}`, models[n % 2], steps.ram[0])));
 /** Whoever is refused for the money asks again alone: a balance gives the same answer to one as to ten. */
 for (const [n, line] of seen.entries()) {
   if (line.refused === "PAYMENT_REQUIRED") seen[n] = { alone: true, together: { refused: line.refused, missing: line.missing }, ...(await create(line.slug, models[n % 2], steps.ram[0])) };
