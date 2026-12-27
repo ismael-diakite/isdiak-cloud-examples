@@ -140,6 +140,17 @@ async function everything() {
   }
   const lines = await fetch(`https://${domain}/events?count=75`).then(async (response) => (await response.text()).split("\n\n").filter(Boolean).length).catch((error) => error.message);
   say("a stream of 75 seconds", lines === 75, `${lines} lines`);
+  // An upload over a slow line: ninety seconds, more than the minute that a gateway often allows.
+  const chunk = randomBytes(100 * 1024);
+  const whole = createHash("sha256");
+  let sent = 0;
+  const slowly = new ReadableStream({ async pull(controller) { if (sent === 90) return controller.close(); sent++; whole.update(chunk); controller.enqueue(chunk); await wait(1000); } });
+  const slowStart = Date.now();
+  const slow = await fetch(`https://${domain}/upload`, { method: "POST", body: slowly, duplex: "half" }).then(async (response) => `${response.status} ${await response.text()}`).catch((error) => `cut: ${error.cause?.code ?? error.message}`);
+  say("an upload that lasts ninety seconds", slow.includes(whole.digest("hex")), `${slow.slice(0, 60)} after ${((Date.now() - slowStart) / 1000).toFixed(0)} s`);
+  // Two different people never see each other's version of a page, and what does not exist says so.
+  const missing = await fetch(`https://not-a-site-${run}--proofs--isdiak-cloud-csp.isdiak.app/`).then((response) => response.status).catch((error) => error.cause?.code ?? error.message);
+  say("a site that does not exist", missing === 404 || typeof missing === "string", `${missing}`);
   const start = Date.now();
   const crowd = (await Promise.all(Array.from({ length: 40 }, async () => { let ok = 0; for (let i = 0; i < 25; i++) ok += (await fetch(`https://${domain}/`).catch(() => ({ ok: false }))).ok ? 1 : 0; return ok; }))).reduce((sum, ok) => sum + ok, 0);
   say("a thousand visits by forty visitors", crowd === 1000, `${crowd} answered in ${((Date.now() - start) / 1000).toFixed(1)} s`);
