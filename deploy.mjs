@@ -1,11 +1,17 @@
 // Creates the site the first time, gives it the image of this commit afterwards, then checks that this commit answers.
+import net from "node:net";
+// Node gives an address 250 ms to answer before it gives up. From far away, one lost packet is enough: two seconds instead.
+net.setDefaultAutoSelectFamilyAttemptTimeout(2000);
 const { ISDIAK_API_KEY, ISDIAK_ORG, ISDIAK_PROJECT, ISDIAK_GROUP, SITE, REPOSITORY, IMAGE_TAG, DATABASE = "none", CPU = "250", RAM = "250", COMMIT_PATH = "/" } = process.env;
 const sites = `https://api.isdiak.cloud/hosting/v1/orgs/${ISDIAK_ORG}/projects/${ISDIAK_PROJECT}/resource-groups/${ISDIAK_GROUP}/webapps`;
 const seconds = (since) => ((Date.now() - since) / 1000).toFixed(1);
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function call(method, url, body) {
-  const response = await fetch(url, { method, headers: { "X-Api-Key": ISDIAK_API_KEY, "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
+  const ask = () => fetch(url, { method, headers: { "X-Api-Key": ISDIAK_API_KEY, "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
+  // The network may fail once: reading, or giving the same image, can be asked again. A creation is asked once.
+  let response, tries = method === "POST" ? 1 : 4;
+  while (!response) response = await ask().catch(async (failure) => { if (--tries < 1) throw failure; await wait(2000); });
   const answer = await response.json().catch(() => ({}));
   return { status: response.status, data: answer.data, error: answer.error };
 }
