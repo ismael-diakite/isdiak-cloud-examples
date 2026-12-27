@@ -1,0 +1,117 @@
+name: Registry
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: isdiak-registry
+
+env:
+  REGISTRY: registry.isdiak.cloud
+  REGISTRY_ORG: 019f1ae8-9f6e-75f9-b118-90a3947ff440
+
+jobs:
+  slow:
+    name: A layer that takes more than a minute to send
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - run: echo "${{ secrets.ISDIAK_API_KEY }}" | docker login "$REGISTRY" -u apikey --password-stdin
+      - id: push
+        run: |
+          mkdir work && head -c 160M /dev/urandom > work/data
+          printf 'FROM busybox\nCOPY data /data\n' > work/Dockerfile
+          image="$REGISTRY/$REGISTRY_ORG/gh-registry-slow:$GITHUB_RUN_ID"
+          docker build -q -t "$image" work
+          dev=$(ip route show default | awk '{print $5; exit}')
+          sudo tc qdisc add dev "$dev" root tbf rate 12mbit burst 64kbit latency 400ms
+          start=$(date +%s)
+          docker push "$image" | tail -n 3
+          took=$(( $(date +%s) - start ))
+          sudo tc qdisc del dev "$dev" root
+          echo "sent in $took s"
+          test "$took" -gt 60 || { echo "too fast to prove anything"; exit 1; }
+          echo "digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$image" | cut -d@ -f2)" >> "$GITHUB_OUTPUT"
+
+  resumed:
+    name: A push that is cut, then started again
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - run: echo "${{ secrets.ISDIAK_API_KEY }}" | docker login "$REGISTRY" -u apikey --password-stdin
+      - name: One layer at a time
+        run: |
+          sudo mkdir -p /etc/docker && { sudo cat /etc/docker/daemon.json 2>/dev/null || echo '{}'; } > now.json
+          jq '. + {"max-concurrent-uploads": 1}' now.json | sudo tee /etc/docker/daemon.json
+          sudo systemctl restart docker
+      - id: push
+        run: |
+          mkdir work && for n in 1 2 3; do head -c 40M /dev/urandom > work/data$n; done
+          printf 'FROM busybox\nCOPY data1 /1\nCOPY data2 /2\nCOPY data3 /3\n' > work/Dockerfile
+          image="$REGISTRY/$REGISTRY_ORG/gh-registry-resumed:$GITHUB_RUN_ID"
+          docker build -q -t "$image" work
+          dev=$(ip route show default | awk '{print $5; exit}')
+          sudo tc qdisc add dev "$dev" root tbf rate 16mbit burst 64kbit latency 400ms
+          docker push "$image" > first.log 2>&1 & push=$!
+          for i in $(seq 1 120); do test "$(grep -c ': Pushed' first.log)" -ge 1 && break; sleep 1; done
+          sleep 6
+          for a in $(getent ahostsv4 "$REGISTRY" | awk '{print $1}' | sort -u); do
+            sudo iptables -I OUTPUT -p tcp -d "$a" --dport 443 -j REJECT --reject-with tcp-reset; done
+          echo "cut"
+          sleep 15; kill $push 2>/dev/null || true; wait $push || true
+          sudo iptables -F OUTPUT
+          echo "--- first push"; tr '\r' '\n' < first.log | grep -v Preparing | tail -n 12
+          if grep -q 'digest: sha256' first.log; then echo "the first push ended before the cut"; exit 1; fi
+          start=$(date +%s)
+          docker push "$image" 2>&1 | tee second.log | grep -v Preparing | tail -n 12
+          echo "second push: $(( $(date +%s) - start )) s"
+          sudo tc qdisc del dev "$dev" root
+          grep -q 'already exists' second.log || { echo "nothing was kept from the first push"; exit 1; }
+          echo "digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$image" | cut -d@ -f2)" >> "$GITHUB_OUTPUT"
+
+  two-processors:
+    name: One name, two processors
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: echo "${{ secrets.ISDIAK_API_KEY }}" | docker login "$REGISTRY" -u apikey --password-stdin
+      - run: |
+          mkdir work && echo "hello from the registry" > work/hello
+          printf 'FROM busybox\nCOPY hello /hello\nCMD ["cat","/hello"]\n' > work/Dockerfile
+          image="$REGISTRY/$REGISTRY_ORG/gh-registry-two:$GITHUB_RUN_ID"
+          docker buildx create --use > /dev/null
+          docker buildx build -q --platform linux/amd64,linux/arm64 --provenance=false --push -t "$image" work
+          docker buildx imagetools inspect --raw "$image" | jq -r '.manifests[].platform.architecture' | sort | paste -sd, | tee arch
+          test "$(cat arch)" = "amd64,arm64"
+          test "$(docker run --rm --pull always "$image" 2>/dev/null)" = "hello from the registry"
+          docker pull -q --platform linux/arm64 "$image"
+          test "$(docker image inspect --format '{{.Architecture}}' "$image")" = "arm64"
+
+  other-machine:
+    name: Another machine pulls the same bytes
+    needs: [slow, resumed]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: echo "${{ secrets.ISDIAK_API_KEY }}" | docker login "$REGISTRY" -u apikey --password-stdin
+      - env:
+          SLOW: ${{ needs.slow.outputs.digest }}
+          RESUMED: ${{ needs.resumed.outputs.digest }}
+        run: |
+          bad=0
+          for pair in "slow $SLOW" "resumed $RESUMED"; do
+            set -- $pair
+            if test -z "${2:-}"; then echo "$1: no digest"; bad=1; continue; fi
+            image="$REGISTRY/$REGISTRY_ORG/gh-registry-$1:$GITHUB_RUN_ID"
+            docker pull -q "$image" || { bad=1; continue; }
+            got=$(docker inspect --format '{{index .RepoDigests 0}}' "$image" | cut -d@ -f2)
+            if test "$got" = "$2"; then echo "$1: the same, $got"; else echo "$1: $got instead of $2"; bad=1; fi
+          done
+          exit $bad
