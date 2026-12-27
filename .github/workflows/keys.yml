@@ -28,28 +28,30 @@ jobs:
     steps:
       - run: |
           bad=0
-          say() { echo "$1: $2"; test "$3" = yes || bad=1; }
-          works() { if docker --config "$1" "${@:2}" > out 2>&1; then echo yes; else echo no; fi; }
-          refused() { # a refusal is one only when the registry says so
-            if docker --config "$1" "${@:2}" > out 2>&1; then echo no; elif grep -qiE 'denied|unauthorized|forbidden|403|401' out; then echo yes; else echo "no, another reason"; fi; }
-          echo "$READ_KEY" | docker --config read login "$REGISTRY" -u apikey --password-stdin
-          echo "$NEIGHBOUR_KEY" | docker --config neighbour login "$REGISTRY" -u apikey --password-stdin
-
-          r=$(works read pull -q "$REGISTRY/$OURS/$KNOWN"); say "the key that reads pulls" "$r" "$r"
+          clean() { docker system prune -af > /dev/null; }
           small() { printf 'FROM busybox\nLABEL run=%s\n' "$GITHUB_RUN_ID" | docker build -q --provenance=false -t "$1" - > /dev/null; }
-          small "$REGISTRY/$OURS/gh-read-only:$GITHUB_RUN_ID"
-          r=$(refused read push "$REGISTRY/$OURS/gh-read-only:$GITHUB_RUN_ID"); say "the key that reads is refused a push" "$r" "$r"; tail -n 1 out
-
+          expect() { # what we say, what we want, the key, then the order
+            local words=$1 want=$2 got=works; shift 2
+            docker --config "$@" > out 2>&1 || got=broken
+            if test "$got" = broken && grep -qiE 'denied|unauthorized|forbidden' out; then got=refused; fi
+            echo "$words: $got"; test "$got" = works || tail -n 2 out
+            test "$got" = "$want" || { echo "   WANTED: $want"; bad=1; }; }
+          echo "$READ_KEY" | docker --config read login "$REGISTRY" -u apikey --password-stdin 2> /dev/null
+          echo "$NEIGHBOUR_KEY" | docker --config neighbour login "$REGISTRY" -u apikey --password-stdin 2> /dev/null
           wall="$REGISTRY/$NEIGHBOUR/gh-wall:$GITHUB_RUN_ID"
-          small "$wall"
-          r=$(works neighbour push "$wall"); say "the neighbour pushes at home" "$r" "$r"
-          docker rmi -f $(docker images -q) > /dev/null
-          r=$(works neighbour pull -q "$wall"); say "the neighbour pulls its image" "$r" "$r"
-          docker rmi -f $(docker images -q) > /dev/null
-          r=$(refused read pull -q "$wall"); say "we are refused the image of the neighbour, which exists" "$r" "$r"; tail -n 1 out
-          r=$(refused neighbour pull -q "$REGISTRY/$OURS/$KNOWN"); say "the neighbour is refused our image, which exists" "$r" "$r"; tail -n 1 out
-          small "$REGISTRY/$OURS/gh-wall:$GITHUB_RUN_ID"
-          r=$(refused neighbour push "$REGISTRY/$OURS/gh-wall:$GITHUB_RUN_ID"); say "the neighbour is refused a push here" "$r" "$r"; tail -n 1 out
+
+          small "$wall";  expect "the neighbour pushes at home" works neighbour push "$wall"; clean
+          expect "the neighbour pulls its image" works neighbour pull -q "$wall"; clean
+          expect "we pull the image of the neighbour, which exists" refused read pull -q "$wall"; clean
+          expect "the neighbour pulls our image, which exists" refused neighbour pull -q "$REGISTRY/$OURS/$KNOWN"; clean
+          small "$REGISTRY/$OURS/gh-wall:$GITHUB_RUN_ID"; expect "the neighbour pushes at our place" refused neighbour push "$REGISTRY/$OURS/gh-wall:$GITHUB_RUN_ID"; clean
+          expect "the key that reads pulls" works read pull -q "$REGISTRY/$OURS/$KNOWN"; clean
+          small "$REGISTRY/$OURS/gh-read-only:$GITHUB_RUN_ID"; expect "the key that reads pushes" refused read push "$REGISTRY/$OURS/gh-read-only:$GITHUB_RUN_ID"; clean
+
+          echo "--- one computer, two customers: the layers come from one and go to the other"
+          docker --config read pull -q "$REGISTRY/$OURS/$KNOWN" > /dev/null
+          printf 'FROM %s\nLABEL again=1\n' "$REGISTRY/$OURS/$KNOWN" | docker --config read build -q --provenance=false -t "$wall-again" - > /dev/null
+          expect "the neighbour pushes layers that were pulled from us" works neighbour push "$wall-again"
           exit $bad
 
   full:
@@ -69,7 +71,7 @@ jobs:
             if docker push "$image" > out 2>&1; then echo "$n: sent"; sent="$sent $n"; else echo "$n: refused"; tail -n 3 out; stopped=$n; break; fi
           done
           test "$stopped" = 3 || { echo "refused at '${stopped:-never}', the third was expected"; exit 1; }
-          docker rmi -f $(docker images -q) > /dev/null
+          docker system prune -af > /dev/null
           for n in $sent; do docker manifest inspect "$REGISTRY/$NEIGHBOUR/gh-full-$n:$GITHUB_RUN_ID" > /dev/null && echo "$n: still there"; done
 
   revoked:
