@@ -1,0 +1,21 @@
+name: A site on a name of ours
+on:
+  workflow_dispatch:
+    inputs:
+      site: { description: "the site, already online", required: true, default: gh-go-small }
+      names: { description: "the names, separated by a space", required: true }
+
+permissions:
+  contents: read
+
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: node own-domain.mjs
+        env:
+          ISDIAK_API_KEY: ${{ secrets.ISDIAK_API_KEY }}
+          SITE: ${{ inputs.site }}
+          NAMES: ${{ inputs.names }}
