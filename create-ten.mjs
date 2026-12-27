@@ -32,7 +32,7 @@ async function create(slug, model, ram) {
     slug, stack: "image", source: { kind: "registre", repository: model, tag: TAG }, port: 8080, instances: 1, database: "none",
     pricing: { plan: "shared", price_grid_version: plan.version, quantities_milli_units: { cpu: steps.cpu[0], ram, disk: steps.disk[0], db: 0 }, instances: 1 },
   });
-  if (made.status !== 201) return { slug, bad: `creation ${made.status} ${made.error?.code} ${made.error?.message}` };
+  if (made.status !== 201) return { slug, refused: made.error?.code, missing: made.error?.details?.missing_cents, bad: `creation ${made.status} ${made.error?.code} ${made.error?.message}` };
   const line = { slug, accepted: at() };
   while (Date.now() - from < 10 * 60_000) {
     await wait(1000);
@@ -63,6 +63,10 @@ const visitor = (async () => {
 })();
 const models = ["gh-static-nginx", "gh-go-small"];
 const seen = await Promise.all(Array.from({ length: 10 }, (_, n) => create(`essai-dix-${n + 1}`, models[n % 2], steps.ram[0])));
+/** Whoever is refused for the money asks again alone: a balance gives the same answer to one as to ten. */
+for (const [n, line] of seen.entries()) {
+  if (line.refused === "PAYMENT_REQUIRED") seen[n] = { alone: true, together: { refused: line.refused, missing: line.missing }, ...(await create(line.slug, models[n % 2], steps.ram[0])) };
+}
 isOver = true;
 await visitor;
 for (const line of seen) console.log(JSON.stringify(line));
